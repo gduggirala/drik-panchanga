@@ -29,6 +29,11 @@ Use Swiss ephemeris to calculate tithi, nakshatra, etc.
 from __future__ import division
 from math import ceil
 from collections import namedtuple as struct
+from datetime import date as _dt_date
+from datetime import datetime as _dt_datetime
+from datetime import timedelta as _dt_timedelta
+from datetime import timezone as _dt_timezone
+import os
 import swisseph as swe
 
 # ------- Global options ----------
@@ -45,7 +50,12 @@ sidereal_year = 365.256360417   # From WolframAlpha
 
 # Hindu sunrise/sunset is calculated w.r.t middle of the sun's disk
 # They are geometric, i.e. "true sunrise/set", so refraction is not considered
-_rise_flags = swe.BIT_DISC_CENTER + swe.BIT_NO_REFRACTION
+_sun_rise_flags = swe.BIT_DISC_CENTER + swe.BIT_NO_REFRACTION
+_MOON_RISE_FLAGS = {
+  'traditional': swe.BIT_DISC_CENTER + swe.BIT_NO_REFRACTION,
+  'provider_compatible': swe.BIT_DISC_CENTER,
+}
+RISE_SET_MODE = 'traditional'
 
 # namah suryaya chandraya mangalaya ... rahuve ketuve namah
 swe.RAHU = swe.MEAN_NODE # Rahu = either MEAN_NODE or swe.TRUE_NODE
@@ -53,6 +63,22 @@ swe.KETU = swe.PLUTO  # I've mapped Pluto to Ketu
 planet_list = [swe.SUN, swe.MOON, swe.MARS, swe.MERCURY, swe.JUPITER,
                swe.VENUS, swe.SATURN, swe.MEAN_NODE, # Rahu = MEAN_NODE
                swe.KETU, swe.URANUS, swe.NEPTUNE ]
+
+def set_rise_set_mode(mode = 'traditional'):
+  global RISE_SET_MODE
+  normalized = (mode or 'traditional').lower()
+  if normalized not in _MOON_RISE_FLAGS:
+    normalized = 'traditional'
+  RISE_SET_MODE = normalized
+
+def _resolve_rise_set_mode(mode = None):
+  normalized = (mode or RISE_SET_MODE or 'traditional').lower()
+  if normalized not in _MOON_RISE_FLAGS:
+    return 'traditional'
+  return normalized
+
+def _moon_rise_flags(mode = None):
+  return _MOON_RISE_FLAGS[_resolve_rise_set_mode(mode)]
 
 def set_coordinate_mode(mode = 'sidereal'):
   global coordinate_flag
@@ -166,8 +192,8 @@ norm360 = lambda angle: angle % 360
 # i.e if Rahu is in Pisces, Ketu is in Virgo etc
 ketu = lambda rahu: (rahu + 180) % 360
 
-# Set env variable SE_EPHE_PATH to /usr/share/libswe/ephe
-swe.set_ephe_path('/usr/share/libswe/ephe')
+# Allow container/runtime environments to override the Swiss Ephemeris data path.
+swe.set_ephe_path(os.environ.get('SE_EPHE_PATH', '/usr/share/libswe/ephe'))
 init_swisseph = lambda: None
 
 def function(point):
@@ -296,7 +322,7 @@ lunar_longitude = lambda jd: planet_longitude(jd, swe.MOON)
 def sunrise(jd, place):
   """Sunrise when centre of disc is at horizon for given date and place"""
   lat, lon, tz = place
-  result = swe.rise_trans(jd - tz/24, swe.SUN, geopos = (lon, lat, 0), rsmi = _rise_flags + swe.CALC_RISE)
+  result = swe.rise_trans(jd - tz/24, swe.SUN, geopos = (lon, lat, 0), rsmi = _sun_rise_flags + swe.CALC_RISE)
   rise = result[1][0]  # julian-day number
   # Convert to local time
   return [rise + tz/24., to_dms((rise - jd) * 24 + tz)]
@@ -312,7 +338,7 @@ def sunrise(jd, place):
 def sunset(jd, place):
   """Sunset when centre of disc is at horizon for given date and place"""
   lat, lon, tz = place
-  result = swe.rise_trans(jd - tz/24, swe.SUN, geopos = (lon, lat, 0), rsmi = _rise_flags + swe.CALC_SET)
+  result = swe.rise_trans(jd - tz/24, swe.SUN, geopos = (lon, lat, 0), rsmi = _sun_rise_flags + swe.CALC_SET)
   setting = result[1][0]  # julian-day number
   # Convert to local time
   return [setting + tz/24., to_dms((setting - jd) * 24 + tz)]
@@ -325,11 +351,15 @@ def sunset(jd, place):
 #   # Convert to local time
 #   return to_dms((rise - jd) * 24 + tz)
 
-def moonrise(jd, place):
+def moonrise(jd, place, mode = None):
   """Moonrise when centre of disc is at horizon for given date and place"""
   lat, lon, tz = place
-  result = swe.rise_trans(jd - tz/24, swe.MOON, geopos = (lon, lat, 0), rsmi = _rise_flags + swe.CALC_RISE)
+  result = swe.rise_trans(jd - tz/24, swe.MOON, geopos = (lon, lat, 0), rsmi = _moon_rise_flags(mode) + swe.CALC_RISE)
   rise = result[1][0]  # julian-day number
+  rise_local_jd = rise + tz / 24.0
+  # If transit falls outside this civil day, there is no moonrise for this date.
+  if rise_local_jd < jd or rise_local_jd >= jd + 1.0:
+    return None
   # Convert to local time
   return to_dms((rise - jd) * 24 + tz)
 
@@ -341,11 +371,15 @@ def moonrise(jd, place):
 #   # Convert to local time
 #   return to_dms((setting - jd) * 24 + tz)
 
-def moonset(jd, place):
+def moonset(jd, place, mode = None):
   """Moonset when centre of disc is at horizon for given date and place"""
   lat, lon, tz = place
-  result = swe.rise_trans(jd - tz/24, swe.MOON, geopos = (lon, lat, 0), rsmi = _rise_flags + swe.CALC_SET)
+  result = swe.rise_trans(jd - tz/24, swe.MOON, geopos = (lon, lat, 0), rsmi = _moon_rise_flags(mode) + swe.CALC_SET)
   setting = result[1][0]  # julian-day number
+  setting_local_jd = setting + tz / 24.0
+  # If transit falls outside this civil day, there is no moonset for this date.
+  if setting_local_jd < jd or setting_local_jd >= jd + 1.0:
+    return None
   # Convert to local time
   return to_dms((setting - jd) * 24 + tz)
 
@@ -503,6 +537,69 @@ def karana(jd, place):
 
   return answer
 
+def _karana_number_for_phase(moon_phase):
+  karana_number = int(ceil(moon_phase / 6.0))
+  if karana_number <= 0:
+    return 60
+  if karana_number > 60:
+    return ((karana_number - 1) % 60) + 1
+  return karana_number
+
+def _karana_index_at_ut(jd_ut):
+  return _karana_number_for_phase(lunar_phase(jd_ut))
+
+def _bisect_karana_transition_ut(start_ut, end_ut, active_karana, iterations = 50):
+  left = start_ut
+  right = end_ut
+  for _ in range(iterations):
+    middle = (left + right) / 2.0
+    if _karana_index_at_ut(middle) == active_karana:
+      left = middle
+    else:
+      right = middle
+  return right
+
+def karana_transitions(jd, place, window_start = None, window_end = None, search_padding_days = 1.0):
+  """Returns ordered karana transition boundaries as [karana_number, end_jd_local]."""
+  tz = place.timezone
+  if window_start is None:
+    window_start = jd
+  if window_end is None:
+    window_end = jd + 1.0
+
+  start_ut = window_start - tz / 24.0 - search_padding_days
+  end_ut = window_end - tz / 24.0 + search_padding_days
+  step = 1.0 / 24.0
+  epsilon = 1e-7
+
+  transitions = []
+  cursor_ut = start_ut
+  active_karana = _karana_index_at_ut(cursor_ut)
+
+  while cursor_ut < end_ut:
+    next_ut = min(cursor_ut + step, end_ut)
+    next_karana = _karana_index_at_ut(next_ut)
+
+    guard = 0
+    while next_karana != active_karana and guard < 6:
+      transition_ut = _bisect_karana_transition_ut(cursor_ut, next_ut, active_karana)
+      transition_local = transition_ut + tz / 24.0
+      transitions.append([int(active_karana), transition_local])
+
+      cursor_ut = transition_ut + epsilon
+      active_karana = _karana_index_at_ut(cursor_ut)
+      next_karana = _karana_index_at_ut(next_ut)
+      guard += 1
+
+    cursor_ut = next_ut
+    active_karana = next_karana
+
+  unique = {}
+  for karana_num, transition_local in transitions:
+    key = round(transition_local, 12)
+    unique[key] = [int(karana_num), transition_local]
+  return [unique[key] for key in sorted(unique)]
+
 def vaara(jd):
   """Weekday for given Julian day. 0 = Sunday, 1 = Monday,..., 6 = Saturday"""
   return int(ceil(jd + 1) % 7)
@@ -583,6 +680,798 @@ def lunar_phase(jd):
   moon_phase = (lunar_long - solar_long) % 360
   return moon_phase
 
+_TITHI_NAMES_EN = {
+  1: "Prathama",
+  2: "Dwitiya",
+  3: "Tritiya",
+  4: "Chaturthi",
+  5: "Panchami",
+  6: "Shashthi",
+  7: "Saptami",
+  8: "Ashtami",
+  9: "Navami",
+  10: "Dashami",
+  11: "Ekadashi",
+  12: "Dwadashi",
+  13: "Trayodashi",
+  14: "Chaturdashi",
+  15: "Purnima",
+  16: "Prathama",
+  17: "Dwitiya",
+  18: "Tritiya",
+  19: "Chaturthi",
+  20: "Panchami",
+  21: "Shashthi",
+  22: "Saptami",
+  23: "Ashtami",
+  24: "Navami",
+  25: "Dashami",
+  26: "Ekadashi",
+  27: "Dwadashi",
+  28: "Trayodashi",
+  29: "Chaturdashi",
+  30: "Amavasya",
+}
+
+_NAKSHATRA_NAMES_EN = {
+  1: "Ashwini",
+  2: "Bharani",
+  3: "Krittika",
+  4: "Rohini",
+  5: "Mrigashirsha",
+  6: "Ardra",
+  7: "Punarvasu",
+  8: "Pushya",
+  9: "Ashlesha",
+  10: "Magha",
+  11: "Purva Phalguni",
+  12: "Uttara Phalguni",
+  13: "Hasta",
+  14: "Chitra",
+  15: "Swati",
+  16: "Vishakha",
+  17: "Anuradha",
+  18: "Jyeshtha",
+  19: "Moola",
+  20: "Purva Ashadha",
+  21: "Uttara Ashadha",
+  22: "Shravana",
+  23: "Dhanishtha",
+  24: "Shatabhisha",
+  25: "Purva Bhadrapada",
+  26: "Uttara Bhadrapada",
+  27: "Revati",
+}
+
+_MASA_NAMES_EN = {
+  1: "Chaitra",
+  2: "Vaishakha",
+  3: "Jyeshtha",
+  4: "Ashadha",
+  5: "Shravana",
+  6: "Bhadrapada",
+  7: "Ashwin",
+  8: "Kartika",
+  9: "Margashirsha",
+  10: "Pausha",
+  11: "Magha",
+  12: "Phalguna",
+}
+
+def _fixed_offset_timezone(offset_hours):
+  whole_seconds = int(round(float(offset_hours) * 3600))
+  return _dt_timezone(_dt_timedelta(seconds = whole_seconds))
+
+def _datetime_to_jd_utc(dt):
+  utc_dt = dt.astimezone(_dt_timezone.utc)
+  hours = utc_dt.hour + utc_dt.minute / 60.0 + utc_dt.second / 3600.0 + utc_dt.microsecond / 3600000000.0
+  return swe.julday(utc_dt.year, utc_dt.month, utc_dt.day, hours)
+
+def _jd_utc_to_datetime(jd):
+  year, month, day, hours = jd_to_gregorian(jd)
+  return _dt_datetime(year, month, day, tzinfo = _dt_timezone.utc) + _dt_timedelta(hours = hours)
+
+def _local_jd_to_datetime(local_jd, tz_offset_hours):
+  year, month, day, hours = jd_to_gregorian(local_jd)
+  return _dt_datetime(year, month, day, tzinfo = _fixed_offset_timezone(tz_offset_hours)) + _dt_timedelta(hours = hours)
+
+def _local_jd_to_iso(local_jd, tz_offset_hours):
+  return _local_jd_to_datetime(local_jd, tz_offset_hours).isoformat(timespec = "seconds")
+
+def jd_to_local_iso(jd, tz_offset_hours):
+  """Convert an absolute UTC Julian Day to ISO local time using a fixed offset."""
+  return _jd_utc_to_datetime(jd).astimezone(_fixed_offset_timezone(tz_offset_hours)).isoformat(timespec = "seconds")
+
+def parse_iso_datetime_to_jd(dt_iso, fallback_tz_offset_hours = None):
+  """Parse an ISO datetime and return absolute UTC Julian Day.
+
+  If dt_iso is timezone-naive, fallback_tz_offset_hours must be provided.
+  """
+  if not isinstance(dt_iso, str) or not dt_iso:
+    raise ValueError("Invalid ISO datetime")
+
+  try:
+    parsed = _dt_datetime.fromisoformat(dt_iso.replace("Z", "+00:00"))
+  except ValueError as exc:
+    raise ValueError("Invalid ISO datetime") from exc
+
+  if parsed.tzinfo is None:
+    if fallback_tz_offset_hours is None:
+      raise ValueError("Timezone-naive datetime requires fallback_tz_offset_hours")
+    parsed = parsed.replace(tzinfo = _fixed_offset_timezone(fallback_tz_offset_hours))
+
+  return _datetime_to_jd_utc(parsed)
+
+def _local_date_from_jd_utc(jd, tz_offset_hours):
+  local_jd = jd + float(tz_offset_hours) / 24.0
+  year, month, day, _ = jd_to_gregorian(local_jd)
+  return _dt_date(year, month, day)
+
+def _civil_date_to_jd(civil_date):
+  if isinstance(civil_date, str):
+    civil_date = _dt_date.fromisoformat(civil_date)
+  return gregorian_to_jd(Date(civil_date.year, civil_date.month, civil_date.day))
+
+def _paksha_from_tithi_num(tithi_num):
+  return "Shukla" if 1 <= int(tithi_num) <= 15 else "Krishna"
+
+def _tithi_in_paksha(tithi_num):
+  return ((int(tithi_num) - 1) % 15) + 1
+
+def _tithi_name(tithi_num):
+  tithi_num = int(tithi_num)
+  return "%s %s" % (_paksha_from_tithi_num(tithi_num), _TITHI_NAMES_EN[tithi_num])
+
+def _tithi_number_for_phase(moon_phase):
+  tithi_num = int(ceil(moon_phase / 12.0))
+  if tithi_num <= 0:
+    return 30
+  if tithi_num > 30:
+    return ((tithi_num - 1) % 30) + 1
+  return tithi_num
+
+def _tithi_number_at_ut(jd_ut):
+  return _tithi_number_for_phase(lunar_phase(jd_ut))
+
+def _nakshatra_number_at_ut(jd_ut):
+  return int(nakshatra_pada(lunar_longitude(jd_ut))[0])
+
+def _bisect_index_transition_ut(start_ut, end_ut, active_index, index_func, iterations = 50):
+  left = start_ut
+  right = end_ut
+  for _ in range(iterations):
+    middle = (left + right) / 2.0
+    if index_func(middle) == active_index:
+      left = middle
+    else:
+      right = middle
+  return right
+
+def _next_index_transition_ut(jd_ut, index_func, step_days = 1.0 / 24.0, max_days = 3.0):
+  active_index = index_func(jd_ut)
+  cursor = jd_ut
+  end = jd_ut + max_days
+  while cursor < end:
+    next_cursor = min(cursor + step_days, end)
+    next_index = index_func(next_cursor)
+    if next_index != active_index:
+      return _bisect_index_transition_ut(cursor, next_cursor, active_index, index_func)
+    cursor = next_cursor
+  return None
+
+def get_tithi_at_time(jd, place):
+  """Return tithi details at an exact absolute UTC Julian Day."""
+  tithi_num = _tithi_number_at_ut(jd)
+  ends_at_jd = _next_index_transition_ut(jd, _tithi_number_at_ut)
+  return {
+    "tithi_number": int(tithi_num),
+    "tithi_name": _tithi_name(tithi_num),
+    "paksha": _paksha_from_tithi_num(tithi_num),
+    "tithi_in_paksha": _tithi_in_paksha(tithi_num),
+    "ends_at_jd": ends_at_jd,
+  }
+
+def get_nakshatra_at_time(jd, place):
+  """Return nakshatra details at an exact absolute UTC Julian Day."""
+  nak_num = _nakshatra_number_at_ut(jd)
+  ends_at_jd = _next_index_transition_ut(jd, _nakshatra_number_at_ut)
+  return {
+    "nakshatra_number": int(nak_num),
+    "nakshatra_name": _NAKSHATRA_NAMES_EN.get(int(nak_num), str(nak_num)),
+    "ends_at_jd": ends_at_jd,
+  }
+
+def get_masa_at_time(jd, place, amanta = True):
+  """Return lunar month details at an exact absolute UTC Julian Day."""
+  ti = _tithi_number_at_ut(jd)
+  last_moon = new_moon(jd, ti, -1) if amanta else full_moon(jd, ti, -1)
+  next_moon = new_moon(jd, ti, +1) if amanta else full_moon(jd, ti, +1)
+  this_solar_month = raasi(last_moon)
+  next_solar_month = raasi(next_moon)
+  is_leap_month = (this_solar_month == next_solar_month)
+  if amanta:
+    maasa = this_solar_month + 1
+  else:
+    maasa = 1 if (this_solar_month == 10 and ti >= 15) else this_solar_month + 2
+  if maasa > 12:
+    maasa = (maasa % 12)
+  return {
+    "masa_number": int(maasa),
+    "masa_name": _MASA_NAMES_EN.get(int(maasa), str(maasa)),
+    "masa_type": "adhika" if is_leap_month else "normal",
+    "is_adhika_masa": bool(is_leap_month),
+  }
+
+def get_aparahna(jd, place):
+  """Return the Aparahna window for the local civil date represented by jd.
+
+  The jd argument follows the existing panchanga civil-day convention: it is
+  the Julian Day for the requested local civil date at 00:00.
+  """
+  sunrise_jd = sunrise(jd, place)[0]
+  sunset_jd = sunset(jd, place)[0]
+  day_duration = sunset_jd - sunrise_jd
+  return {
+    "sunrise_jd": sunrise_jd,
+    "sunset_jd": sunset_jd,
+    "aparahna_start_jd": sunrise_jd + day_duration * 3.0 / 5.0,
+    "aparahna_end_jd": sunrise_jd + day_duration * 4.0 / 5.0,
+  }
+
+def interval_overlap_minutes(start_a, end_a, start_b, end_b):
+  """Return overlap duration in minutes between two JD intervals."""
+  overlap_start = max(float(start_a), float(start_b))
+  overlap_end = min(float(end_a), float(end_b))
+  if overlap_end <= overlap_start:
+    return 0.0
+  return (overlap_end - overlap_start) * 24.0 * 60.0
+
+def _tithi_transition_events_for_window(window_start_jd, window_end_jd, place, search_padding_days = 3.0):
+  tz = place.timezone
+  start_ut = window_start_jd - tz / 24.0 - search_padding_days
+  end_ut = window_end_jd - tz / 24.0 + search_padding_days
+  step = 1.0 / 24.0
+  epsilon = 1e-7
+
+  transitions = []
+  cursor_ut = start_ut
+  active_tithi = _tithi_number_at_ut(cursor_ut)
+
+  while cursor_ut < end_ut:
+    next_ut = min(cursor_ut + step, end_ut)
+    next_tithi = _tithi_number_at_ut(next_ut)
+
+    guard = 0
+    while next_tithi != active_tithi and guard < 6:
+      transition_ut = _bisect_index_transition_ut(cursor_ut, next_ut, active_tithi, _tithi_number_at_ut)
+      transition_local = transition_ut + tz / 24.0
+      transitions.append([int(active_tithi), transition_local])
+
+      cursor_ut = transition_ut + epsilon
+      active_tithi = _tithi_number_at_ut(cursor_ut)
+      next_tithi = _tithi_number_at_ut(next_ut)
+      guard += 1
+
+    cursor_ut = next_ut
+    active_tithi = next_tithi
+
+  unique = {}
+  for tithi_num, transition_local in transitions:
+    key = round(transition_local, 12)
+    unique[key] = [int(tithi_num), transition_local]
+  return [unique[key] for key in sorted(unique)]
+
+def find_tithi_intervals_for_date(civil_date, place):
+  """Return tithi intervals overlapping the requested local civil date."""
+  if isinstance(civil_date, str):
+    civil_date = _dt_date.fromisoformat(civil_date)
+  window_start = _civil_date_to_jd(civil_date)
+  window_end = window_start + 1.0
+  events = _tithi_transition_events_for_window(window_start, window_end, place)
+
+  intervals = []
+  for index in range(1, len(events)):
+    start_jd = float(events[index - 1][1])
+    end_jd = float(events[index][1])
+    if end_jd <= start_jd:
+      continue
+    if end_jd <= window_start or start_jd >= window_end:
+      continue
+    tithi_num = int(events[index][0])
+    intervals.append({
+      "tithi_number": tithi_num,
+      "tithi_name": _tithi_name(tithi_num),
+      "paksha": _paksha_from_tithi_num(tithi_num),
+      "tithi_in_paksha": _tithi_in_paksha(tithi_num),
+      "start_jd": start_jd,
+      "end_jd": end_jd,
+    })
+  return intervals
+
+def _calendar_is_amanta(calendar_system):
+  return (calendar_system or "amanta").lower() != "purnimanta"
+
+def _place_payload(place):
+  return {
+    "lat": float(place.latitude),
+    "lon": float(place.longitude),
+    "tz_offset_hours": float(place.timezone),
+  }
+
+def _reference_payload(event_datetime, event_place, calendar_system):
+  jd_ut = parse_iso_datetime_to_jd(event_datetime, event_place.timezone)
+  tithi_info = get_tithi_at_time(jd_ut, event_place)
+  masa_info = get_masa_at_time(jd_ut, event_place, amanta = _calendar_is_amanta(calendar_system))
+  reference = {}
+  reference.update(tithi_info)
+  reference.update(masa_info)
+  reference["event_jd"] = jd_ut
+  reference["event_local_date"] = _local_date_from_jd_utc(jd_ut, event_place.timezone).isoformat()
+  return reference
+
+def _observance_day_masa(civil_date, place, calendar_system):
+  jd = _civil_date_to_jd(civil_date)
+  aparahna = get_aparahna(jd, place)
+  midpoint_local = (aparahna["aparahna_start_jd"] + aparahna["aparahna_end_jd"]) / 2.0
+  return get_masa_at_time(midpoint_local - place.timezone / 24.0, place, amanta = _calendar_is_amanta(calendar_system))
+
+def _masa_matches(candidate_masa, reference, adhika_masa_rule, allow_adhika_fallback = False):
+  if candidate_masa["masa_number"] != reference["masa_number"]:
+    return False
+
+  event_type = reference.get("masa_type", "normal")
+  candidate_type = candidate_masa.get("masa_type", "normal")
+
+  if adhika_masa_rule == "tradition_specific":
+    return True
+
+  if event_type == "adhika":
+    return candidate_type == "adhika" or allow_adhika_fallback
+
+  if adhika_masa_rule in ("bypass_adhika_for_normal_death", "match_adhika_if_event_adhika"):
+    return candidate_type != "adhika"
+
+  return candidate_type != "adhika"
+
+def _aparahna_tithi_candidate(civil_date, place, target_tithi_number, calendar_system = "amanta", reference = None, adhika_masa_rule = "bypass_adhika_for_normal_death", allow_adhika_fallback = False):
+  jd = _civil_date_to_jd(civil_date)
+  aparahna = get_aparahna(jd, place)
+  candidate_masa = _observance_day_masa(civil_date, place, calendar_system)
+
+  if reference is not None and not _masa_matches(candidate_masa, reference, adhika_masa_rule, allow_adhika_fallback):
+    return None
+
+  intervals = [
+    interval
+    for interval in find_tithi_intervals_for_date(civil_date, place)
+    if int(interval["tithi_number"]) == int(target_tithi_number)
+  ]
+  if not intervals:
+    return None
+
+  best = None
+  for interval in intervals:
+    overlap_minutes = interval_overlap_minutes(
+      interval["start_jd"],
+      interval["end_jd"],
+      aparahna["aparahna_start_jd"],
+      aparahna["aparahna_end_jd"],
+    )
+    fallback_minutes = interval_overlap_minutes(
+      interval["start_jd"],
+      interval["end_jd"],
+      jd,
+      aparahna["sunset_jd"],
+    )
+    score = overlap_minutes if overlap_minutes > 0 else fallback_minutes
+    if score <= 0:
+      continue
+
+    candidate = {
+      "date": civil_date.isoformat(),
+      "rule": "aparahna_tithi_overlap" if overlap_minutes > 0 else "greatest_tithi_interval_before_sunset",
+      "sunrise_jd": aparahna["sunrise_jd"],
+      "sunset_jd": aparahna["sunset_jd"],
+      "aparahna_start_jd": aparahna["aparahna_start_jd"],
+      "aparahna_end_jd": aparahna["aparahna_end_jd"],
+      "tithi_overlap_start_jd": max(interval["start_jd"], aparahna["aparahna_start_jd"]) if overlap_minutes > 0 else max(interval["start_jd"], jd),
+      "tithi_overlap_end_jd": min(interval["end_jd"], aparahna["aparahna_end_jd"]) if overlap_minutes > 0 else min(interval["end_jd"], aparahna["sunset_jd"]),
+      "tithi_interval_start_jd": interval["start_jd"],
+      "tithi_interval_end_jd": interval["end_jd"],
+      "overlap_minutes": overlap_minutes,
+      "fallback_overlap_minutes": fallback_minutes,
+      "tithi": {
+        "tithi_number": int(interval["tithi_number"]),
+        "tithi_name": interval["tithi_name"],
+        "paksha": interval["paksha"],
+        "tithi_in_paksha": int(interval["tithi_in_paksha"]),
+      },
+      "masa": candidate_masa,
+      "requires_pandit_confirmation": overlap_minutes <= 0 or adhika_masa_rule == "tradition_specific" or (allow_adhika_fallback and reference and reference.get("masa_type") == "adhika" and candidate_masa.get("masa_type") != "adhika"),
+      "warnings": [],
+    }
+    if overlap_minutes <= 0:
+      candidate["warnings"].append("Target tithi did not overlap Aparahna; selected greatest interval before sunset.")
+    if adhika_masa_rule == "tradition_specific":
+      candidate["warnings"].append("Adhika masa rule is tradition-specific and requires Pandit confirmation.")
+    if allow_adhika_fallback and reference and reference.get("masa_type") == "adhika" and candidate_masa.get("masa_type") != "adhika":
+      candidate["warnings"].append("Reference death occurred in Adhika Masa, but this match is not in Adhika Masa.")
+
+    if best is None:
+      best = candidate
+    else:
+      best_score = best["overlap_minutes"] if best["overlap_minutes"] > 0 else best["fallback_overlap_minutes"]
+      if score > best_score:
+        best = candidate
+
+  return best
+
+def _format_aparahna_result(candidate, tz_offset_hours):
+  result = dict(candidate)
+  for key in [
+    "sunrise_jd",
+    "sunset_jd",
+    "aparahna_start_jd",
+    "aparahna_end_jd",
+    "tithi_overlap_start_jd",
+    "tithi_overlap_end_jd",
+    "tithi_interval_start_jd",
+    "tithi_interval_end_jd",
+  ]:
+    result.pop(key, None)
+  result["sunrise"] = _local_jd_to_iso(candidate["sunrise_jd"], tz_offset_hours)
+  result["sunset"] = _local_jd_to_iso(candidate["sunset_jd"], tz_offset_hours)
+  result["aparahna_start"] = _local_jd_to_iso(candidate["aparahna_start_jd"], tz_offset_hours)
+  result["aparahna_end"] = _local_jd_to_iso(candidate["aparahna_end_jd"], tz_offset_hours)
+  result["tithi_overlap_start"] = _local_jd_to_iso(candidate["tithi_overlap_start_jd"], tz_offset_hours)
+  result["tithi_overlap_end"] = _local_jd_to_iso(candidate["tithi_overlap_end_jd"], tz_offset_hours)
+  result["tithi_interval_start"] = _local_jd_to_iso(candidate["tithi_interval_start_jd"], tz_offset_hours)
+  result["tithi_interval_end"] = _local_jd_to_iso(candidate["tithi_interval_end_jd"], tz_offset_hours)
+  result["overlap_minutes"] = round(float(candidate["overlap_minutes"]), 2)
+  if "fallback_overlap_minutes" in result:
+    result["fallback_overlap_minutes"] = round(float(result["fallback_overlap_minutes"]), 2)
+  return result
+
+def find_aparahna_tithi_match(target_tithi_number, from_date, place, direction = "forward", max_search_days = 400, calendar_system = "amanta", reference = None, adhika_masa_rule = "bypass_adhika_for_normal_death", allow_adhika_fallback = False):
+  """Find the next date where target tithi overlaps Aparahna at place."""
+  if isinstance(from_date, str):
+    from_date = _dt_date.fromisoformat(from_date)
+  step = 1 if direction == "forward" else -1
+  cursor = from_date
+
+  for _ in range(max_search_days):
+    cursor = cursor + _dt_timedelta(days = step)
+    candidate = _aparahna_tithi_candidate(cursor, place, target_tithi_number, calendar_system, reference, adhika_masa_rule, allow_adhika_fallback)
+    if not candidate:
+      continue
+
+    run = [candidate]
+    lookahead = cursor
+    for _ in range(2):
+      lookahead = lookahead + _dt_timedelta(days = step)
+      next_candidate = _aparahna_tithi_candidate(lookahead, place, target_tithi_number, calendar_system, reference, adhika_masa_rule, allow_adhika_fallback)
+      if not next_candidate:
+        break
+      run.append(next_candidate)
+
+    valid_run = [item for item in run if item["overlap_minutes"] > 0]
+    selectable_run = valid_run or run
+    # TODO: Requires Pandit confirmation for specific tradition tie-breakers.
+    chosen = max(selectable_run, key = lambda item: item["overlap_minutes"] if item["overlap_minutes"] > 0 else item["fallback_overlap_minutes"])
+    if len(run) > 1:
+      chosen = dict(chosen)
+      chosen["candidate_dates"] = [
+        {
+          "date": item["date"],
+          "overlap_minutes": round(float(item["overlap_minutes"]), 2),
+          "fallback_overlap_minutes": round(float(item["fallback_overlap_minutes"]), 2),
+          "rule": item["rule"],
+        }
+        for item in sorted(run, key = lambda item: item["date"])
+      ]
+      chosen["selection_reason"] = "Selected greater Aparahna vyapti." if valid_run else "Selected greatest target tithi interval before sunset."
+    return chosen
+
+  raise ValueError("Could not find matching Aparahna tithi within search window")
+
+def _normalize_reference_for_response(reference, include_nakshatra = None):
+  normalized = {
+    "tithi_number": reference["tithi_number"],
+    "tithi_name": reference["tithi_name"],
+    "paksha": reference["paksha"],
+    "tithi_in_paksha": reference["tithi_in_paksha"],
+    "masa_number": reference["masa_number"],
+    "masa_name": reference["masa_name"],
+    "masa_type": reference["masa_type"],
+    "event_local_date": reference.get("event_local_date"),
+  }
+  if include_nakshatra:
+    normalized.update(include_nakshatra)
+  return normalized
+
+def calculate_next_maasikam(
+  death_datetime,
+  event_place,
+  performance_place,
+  search_from_date = None,
+  count = 1,
+  direction = "forward",
+  calendar_system = "amanta",
+  adhika_masa_rule = "bypass_adhika_for_normal_death",
+):
+  reference = _reference_payload(death_datetime, event_place, calendar_system)
+  if search_from_date is None:
+    search_from_date = _dt_date.fromisoformat(reference["event_local_date"]) + _dt_timedelta(days = 20)
+  elif isinstance(search_from_date, str):
+    search_from_date = _dt_date.fromisoformat(search_from_date)
+
+  results = []
+  cursor = search_from_date
+  for _ in range(int(count)):
+    match = find_aparahna_tithi_match(
+      reference["tithi_number"],
+      cursor,
+      performance_place,
+      direction = direction,
+      max_search_days = 400,
+      calendar_system = calendar_system,
+      reference = None,
+      adhika_masa_rule = adhika_masa_rule,
+    )
+    results.append(_format_aparahna_result(match, performance_place.timezone))
+    cursor = _dt_date.fromisoformat(match["date"])
+
+  return {
+    "event": "maasikam",
+    "input": {
+      "death_datetime": death_datetime,
+      "event_location": _place_payload(event_place),
+      "performance_location": _place_payload(performance_place),
+      "search_from_date": search_from_date.isoformat(),
+      "count": int(count),
+      "direction": direction,
+      "calendar_system": calendar_system,
+      "adhika_masa_rule": adhika_masa_rule,
+    },
+    "reference": _normalize_reference_for_response(reference),
+    "results": results,
+    "requires_pandit_confirmation": any(item.get("requires_pandit_confirmation") for item in results),
+    "warnings": sorted({warning for item in results for warning in item.get("warnings", [])}),
+  }
+
+def calculate_next_samvatsareekam(
+  death_datetime,
+  event_place,
+  performance_place,
+  target_year = None,
+  search_from_date = None,
+  direction = "forward",
+  calendar_system = "amanta",
+  adhika_masa_rule = "bypass_adhika_for_normal_death",
+):
+  reference = _reference_payload(death_datetime, event_place, calendar_system)
+  event_date = _dt_date.fromisoformat(reference["event_local_date"])
+
+  if target_year is not None:
+    if direction == "forward":
+      cursor = _dt_date(int(target_year), 1, 1) - _dt_timedelta(days = 1)
+    else:
+      cursor = _dt_date(int(target_year), 12, 31) + _dt_timedelta(days = 1)
+    max_days = 370
+  elif search_from_date is not None:
+    cursor = _dt_date.fromisoformat(search_from_date) if isinstance(search_from_date, str) else search_from_date
+    max_days = 800
+  else:
+    cursor = event_date + _dt_timedelta(days = 299 if direction == "forward" else -299)
+    max_days = 800
+
+  try:
+    match = find_aparahna_tithi_match(
+      reference["tithi_number"],
+      cursor,
+      performance_place,
+      direction = direction,
+      max_search_days = max_days,
+      calendar_system = calendar_system,
+      reference = reference,
+      adhika_masa_rule = adhika_masa_rule,
+    )
+  except ValueError:
+    if reference.get("masa_type") != "adhika":
+      raise
+    match = find_aparahna_tithi_match(
+      reference["tithi_number"],
+      cursor,
+      performance_place,
+      direction = direction,
+      max_search_days = max_days,
+      calendar_system = calendar_system,
+      reference = reference,
+      adhika_masa_rule = adhika_masa_rule,
+      allow_adhika_fallback = True,
+    )
+
+  observance = _format_aparahna_result(match, performance_place.timezone)
+  observance["rule"] = "same_masa_same_tithi_aparahna" if observance["overlap_minutes"] > 0 else observance["rule"]
+  observance["reason"] = "Reference tithi overlaps Aparahna kala on this civil date at performance location."
+
+  return {
+    "event": "samvatsareekam",
+    "input": {
+      "death_datetime": death_datetime,
+      "event_location": _place_payload(event_place),
+      "performance_location": _place_payload(performance_place),
+      "target_year": target_year,
+      "search_from_date": cursor.isoformat(),
+      "direction": direction,
+      "calendar_system": calendar_system,
+      "adhika_masa_rule": adhika_masa_rule,
+    },
+    "reference": _normalize_reference_for_response(reference),
+    "observance": observance,
+    "requires_pandit_confirmation": bool(observance.get("requires_pandit_confirmation")),
+    "warnings": observance.get("warnings", []),
+  }
+
+def _sunrise_jd_for_date(civil_date, place):
+  return sunrise(_civil_date_to_jd(civil_date), place)[0]
+
+def _sunrise_match_detail(civil_date, place, mode):
+  sunrise_local = _sunrise_jd_for_date(civil_date, place)
+  sunrise_ut = sunrise_local - place.timezone / 24.0
+  if mode == "tithi":
+    detail = get_tithi_at_time(sunrise_ut, place)
+    match_number = detail["tithi_number"]
+    match_name = detail["tithi_name"]
+  else:
+    detail = get_nakshatra_at_time(sunrise_ut, place)
+    match_number = detail["nakshatra_number"]
+    match_name = detail["nakshatra_name"]
+  return sunrise_local, sunrise_ut, detail, match_number, match_name
+
+def _find_sunrise_observance(target_number, kind, from_date, place, direction = "forward", max_search_days = 500, duplicate_sunrise_rule = "first"):
+  if isinstance(from_date, str):
+    from_date = _dt_date.fromisoformat(from_date)
+  step = 1 if direction == "forward" else -1
+  cursor = from_date
+
+  for _ in range(max_search_days):
+    cursor = cursor + _dt_timedelta(days = step)
+    sunrise_local, sunrise_ut, detail, match_number, match_name = _sunrise_match_detail(cursor, place, kind)
+    if int(match_number) != int(target_number):
+      continue
+
+    candidates = [{
+      "date": cursor.isoformat(),
+      "sunrise_jd": sunrise_local,
+      "sunrise_ut_jd": sunrise_ut,
+      "matched_number": int(match_number),
+      "matched_name": match_name,
+      "detail": detail,
+    }]
+    next_date = cursor + _dt_timedelta(days = step)
+    next_sunrise_local, next_sunrise_ut, next_detail, next_number, next_name = _sunrise_match_detail(next_date, place, kind)
+    if int(next_number) == int(target_number):
+      candidates.append({
+        "date": next_date.isoformat(),
+        "sunrise_jd": next_sunrise_local,
+        "sunrise_ut_jd": next_sunrise_ut,
+        "matched_number": int(next_number),
+        "matched_name": next_name,
+        "detail": next_detail,
+      })
+
+    ordered = sorted(candidates, key = lambda item: item["date"])
+    if duplicate_sunrise_rule == "second" and len(ordered) > 1:
+      chosen = ordered[1]
+    elif duplicate_sunrise_rule == "maximum_duration" and len(ordered) > 1:
+      chosen = max(ordered, key = lambda item: (item["detail"].get("ends_at_jd") or item["sunrise_ut_jd"]) - item["sunrise_ut_jd"])
+    else:
+      chosen = ordered[0]
+
+    result = {
+      "date": chosen["date"],
+      "rule": "%s_at_sunrise" % kind,
+      "sunrise": _local_jd_to_iso(chosen["sunrise_jd"], place.timezone),
+      "matched_%s" % kind: chosen["matched_name"],
+      "matched_number": chosen["matched_number"],
+      "requires_pandit_confirmation": duplicate_sunrise_rule not in ("first", "second", "maximum_duration"),
+      "warnings": [],
+    }
+    if len(ordered) > 1:
+      result["duplicate_sunrise_candidates"] = [
+        {
+          "date": item["date"],
+          "sunrise": _local_jd_to_iso(item["sunrise_jd"], place.timezone),
+          "matched_%s" % kind: item["matched_name"],
+        }
+        for item in ordered
+      ]
+      result["selection_reason"] = "Selected first sunrise date by default." if duplicate_sunrise_rule == "first" else "Selected by duplicate_sunrise_rule=%s." % duplicate_sunrise_rule
+    return result
+
+  raise ValueError("Could not find matching %s at sunrise within search window" % kind)
+
+def calculate_next_janmadinam(
+  birth_datetime,
+  event_place,
+  performance_place,
+  target_year = None,
+  search_from_date = None,
+  mode = "nakshatra",
+  calendar_system = "amanta",
+  duplicate_sunrise_rule = "first",
+):
+  jd_ut = parse_iso_datetime_to_jd(birth_datetime, event_place.timezone)
+  tithi_info = get_tithi_at_time(jd_ut, event_place)
+  nakshatra_info = get_nakshatra_at_time(jd_ut, event_place)
+  masa_info = get_masa_at_time(jd_ut, event_place, amanta = _calendar_is_amanta(calendar_system))
+  event_local_date = _local_date_from_jd_utc(jd_ut, event_place.timezone)
+
+  if target_year is not None:
+    cursor = _dt_date(int(target_year), 1, 1) - _dt_timedelta(days = 1)
+    max_days = 370
+  elif search_from_date is not None:
+    cursor = _dt_date.fromisoformat(search_from_date) if isinstance(search_from_date, str) else search_from_date
+    max_days = 500
+  else:
+    cursor = _dt_date.today()
+    max_days = 500
+
+  mode = (mode or "nakshatra").lower()
+  if mode not in ("tithi", "nakshatra", "both"):
+    raise ValueError("Unsupported janmadinam mode")
+
+  observance = {}
+  if mode in ("tithi", "both"):
+    observance["tithi"] = _find_sunrise_observance(
+      tithi_info["tithi_number"],
+      "tithi",
+      cursor,
+      performance_place,
+      max_search_days = max_days,
+      duplicate_sunrise_rule = duplicate_sunrise_rule,
+    )
+  if mode in ("nakshatra", "both"):
+    observance["nakshatra"] = _find_sunrise_observance(
+      nakshatra_info["nakshatra_number"],
+      "nakshatra",
+      cursor,
+      performance_place,
+      max_search_days = max_days,
+      duplicate_sunrise_rule = duplicate_sunrise_rule,
+    )
+
+  selected_observance = observance if mode == "both" else observance[mode]
+  return {
+    "event": "janmadinam",
+    "mode": mode,
+    "input": {
+      "birth_datetime": birth_datetime,
+      "event_location": _place_payload(event_place),
+      "performance_location": _place_payload(performance_place),
+      "target_year": target_year,
+      "search_from_date": cursor.isoformat(),
+      "calendar_system": calendar_system,
+      "duplicate_sunrise_rule": duplicate_sunrise_rule,
+    },
+    "reference": {
+      "birth_tithi_number": tithi_info["tithi_number"],
+      "birth_tithi_name": tithi_info["tithi_name"],
+      "birth_paksha": tithi_info["paksha"],
+      "birth_tithi_in_paksha": tithi_info["tithi_in_paksha"],
+      "birth_nakshatra_number": nakshatra_info["nakshatra_number"],
+      "birth_nakshatra_name": nakshatra_info["nakshatra_name"],
+      "masa_number": masa_info["masa_number"],
+      "masa_name": masa_info["masa_name"],
+      "masa_type": masa_info["masa_type"],
+      "event_local_date": event_local_date.isoformat(),
+    },
+    "observance": selected_observance,
+    "requires_pandit_confirmation": any(item.get("requires_pandit_confirmation") for item in observance.values()),
+    "warnings": sorted({warning for item in observance.values() for warning in item.get("warnings", [])}),
+  }
+
 def samvatsara(jd, maasa_num):
   kali = elapsed_year(jd, maasa_num)[0]
   # Change 14 to 0 for North Indian tradition
@@ -601,13 +1490,283 @@ def day_duration(jd, place):
   diff = (sset - srise) * 24     # In hours
   return [diff, to_dms(diff)]
 
+def _sunrise_ut(jd, place):
+  lat, lon, tz = place
+  return swe.rise_trans(jd - tz/24, swe.SUN, geopos = (lon, lat, 0), rsmi = _sun_rise_flags + swe.CALC_RISE)[1][0]
+
+def _sunset_ut(jd, place):
+  lat, lon, tz = place
+  return swe.rise_trans(jd - tz/24, swe.SUN, geopos = (lon, lat, 0), rsmi = _sun_rise_flags + swe.CALC_SET)[1][0]
+
+def night_duration(jd, place):
+  sset = _sunset_ut(jd, place)
+  next_srise = _sunrise_ut(jd + 1, place)
+  diff = (next_srise - sset) * 24
+  return [diff, to_dms(diff)]
+
+def _day_window(jd, place):
+  srise = sunrise(jd, place)[0]
+  sset = sunset(jd, place)[0]
+  next_srise = sunrise(jd + 1, place)[0]
+  return srise, sset, next_srise
+
+def _interval_to_local_time(jd, start_jd, end_jd):
+  return [to_dms((start_jd - jd) * 24), to_dms((end_jd - jd) * 24)]
+
+def _daytime_octant_interval(jd, place, segment_number):
+  srise, sset, _ = _day_window(jd, place)
+  day_octant = (sset - srise) / 8.0
+  start = srise + (segment_number - 1) * day_octant
+  end = start + day_octant
+  return [start, end]
+
+def _day_muhurta_interval(jd, place, segment_number):
+  srise, sset, _ = _day_window(jd, place)
+  day_muhurta = (sset - srise) / 15.0
+  start = srise + (segment_number - 1) * day_muhurta
+  end = start + day_muhurta
+  return [start, end]
+
+def _night_muhurta_interval(jd, place, segment_number):
+  _, sset, next_srise = _day_window(jd, place)
+  night_muhurta = (next_srise - sset) / 15.0
+  start = sset + (segment_number - 1) * night_muhurta
+  end = start + night_muhurta
+  return [start, end]
+
+def day_muhurta(jd, place):
+  srise, sset, _ = _day_window(jd, place)
+  return (sset - srise) / 15.0
+
+def night_muhurta(jd, place):
+  _, sset, next_srise = _day_window(jd, place)
+  return (next_srise - sset) / 15.0
+
+def brahma_muhurta(jd, place, mode = 'traditional'):
+  if _resolve_rise_set_mode(mode) == 'provider_compatible':
+    _, sset, next_srise = _day_window(jd, place)
+    night_muhurta = (next_srise - sset) / 15.0
+    start = next_srise - 2 * night_muhurta
+    end = next_srise - night_muhurta
+    return _interval_to_local_time(jd, start, end)
+  start, end = _night_muhurta_interval(jd, place, 14)
+  return _interval_to_local_time(jd, start, end)
+
+def pratah_sandhya(jd, place):
+  start, end = _night_muhurta_interval(jd, place, 15)
+  return _interval_to_local_time(jd, start, end)
+
+def nishita_muhurta(jd, place):
+  start, end = _night_muhurta_interval(jd, place, 8)
+  return _interval_to_local_time(jd, start, end)
+
+def vijaya_muhurta(jd, place):
+  start, end = _day_muhurta_interval(jd, place, 11)
+  return _interval_to_local_time(jd, start, end)
+
+_DAY_CHOGHADIYA = [
+  ['Udveg', 'Char', 'Labh', 'Amrit', 'Kaal', 'Shubh', 'Rog', 'Udveg'],
+  ['Amrit', 'Kaal', 'Shubh', 'Rog', 'Udveg', 'Char', 'Labh', 'Amrit'],
+  ['Rog', 'Udveg', 'Char', 'Labh', 'Amrit', 'Kaal', 'Shubh', 'Rog'],
+  ['Labh', 'Amrit', 'Kaal', 'Shubh', 'Rog', 'Udveg', 'Char', 'Labh'],
+  ['Shubh', 'Rog', 'Udveg', 'Char', 'Labh', 'Amrit', 'Kaal', 'Shubh'],
+  ['Char', 'Labh', 'Amrit', 'Kaal', 'Shubh', 'Rog', 'Udveg', 'Char'],
+  ['Kaal', 'Shubh', 'Rog', 'Udveg', 'Char', 'Labh', 'Amrit', 'Kaal'],
+]
+
+_NIGHT_CHOGHADIYA = [
+  ['Shubh', 'Amrit', 'Char', 'Rog', 'Kaal', 'Labh', 'Udveg', 'Shubh'],
+  ['Char', 'Rog', 'Kaal', 'Labh', 'Udveg', 'Shubh', 'Amrit', 'Char'],
+  ['Kaal', 'Labh', 'Udveg', 'Shubh', 'Amrit', 'Char', 'Rog', 'Kaal'],
+  ['Udveg', 'Shubh', 'Amrit', 'Char', 'Rog', 'Kaal', 'Labh', 'Udveg'],
+  ['Amrit', 'Char', 'Rog', 'Kaal', 'Labh', 'Udveg', 'Shubh', 'Amrit'],
+  ['Rog', 'Kaal', 'Labh', 'Udveg', 'Shubh', 'Amrit', 'Char', 'Rog'],
+  ['Labh', 'Udveg', 'Shubh', 'Amrit', 'Char', 'Rog', 'Kaal', 'Labh'],
+]
+
+_AUSPICIOUS_CHOGHADIYA = ('Amrit', 'Shubh', 'Labh', 'Char')
+
+_TRIKALAM_SEGMENTS = {
+  'rahu': [8, 2, 7, 5, 6, 4, 3],
+  'yamaganda': [5, 4, 3, 2, 1, 7, 6],
+  'gulika': [7, 6, 5, 4, 3, 2, 1],
+}
+
+NAKSHATRA_INTERVAL_POLICIES = {
+    "amrit_kalam": {
+        "duration_fraction": 4.0 / 60.0,
+        "allow_overflow": True,
+        "offsets": {
+            # Standard classical starting Ghatis (e.g., Ashwini = 42, Bharani = 48)
+            1: 42.0 / 60.0,
+            2: 48.0 / 60.0,
+            3: 54.0 / 60.0,
+            4: 52.0 / 60.0,
+            5: 43.0 / 60.0,
+            6: 38.0 / 60.0,
+            7: 44.0 / 60.0,
+            8: 42.0 / 60.0,
+            9: 48.0 / 60.0,
+            10: 54.0 / 60.0,
+            11: 48.0 / 60.0,
+            12: 44.0 / 60.0,
+            13: 43.0 / 60.0,
+            14: 38.0 / 60.0,
+            15: 38.0 / 60.0,
+            16: 38.0 / 60.0,
+            17: 28.0 / 60.0,
+            18: 38.0 / 60.0,
+            19: 73.0 / 60.0, # Moola starts late
+            20: 44.0 / 60.0,
+            21: 44.0 / 60.0,
+            22: 28.0 / 60.0,
+            23: 28.0 / 60.0,
+            24: 44.0 / 60.0,
+            25: 40.0 / 60.0,
+            26: 48.0 / 60.0,
+            27: 54.0 / 60.0,
+        },
+    },
+    "varjyam": {
+        "duration_fraction": 4.0 / 60.0,
+        "allow_overflow": True,
+        "offsets": {
+            # This Varjyam block from your snippet is correct
+            1: 50.0 / 60.0,
+            2: 24.0 / 60.0,
+            3: 30.0 / 60.0,
+            4: 40.0 / 60.0,
+            5: 14.0 / 60.0,
+            6: 21.0 / 60.0,
+            7: 30.0 / 60.0,
+            8: 20.0 / 60.0,
+            9: 32.0 / 60.0,
+            10: 30.0 / 60.0,
+            11: 20.0 / 60.0,
+            12: 18.0 / 60.0,
+            13: 21.0 / 60.0,
+            14: 20.0 / 60.0,
+            15: 14.0 / 60.0,
+            16: 14.0 / 60.0,
+            17: 10.0 / 60.0,
+            18: 14.0 / 60.0,
+            19: 56.0 / 60.0,
+            20: 24.0 / 60.0,
+            21: 20.0 / 60.0,
+            22: 10.0 / 60.0,
+            23: 10.0 / 60.0,
+            24: 18.0 / 60.0,
+            25: 16.0 / 60.0,
+            26: 24.0 / 60.0,
+            27: 30.0 / 60.0,
+        },
+    },
+}
+def _nakshatra_end_jd(base_jd, end_time):
+  return base_jd + from_dms(*end_time) / 24.0
+
+def _nakshatra_end_events(jd, place, search_days = 2):
+  end_events = {}
+  for offset in range(-search_days, search_days + 1):
+    base_jd = jd + offset
+    nak = nakshatra(base_jd, place)
+    for index_position, end_position in [(0, 1), (2, 3)]:
+      if len(nak) > end_position:
+        end_jd = _nakshatra_end_jd(base_jd, nak[end_position])
+        key = round(end_jd, 12)
+        end_events[key] = [int(nak[index_position]), end_jd]
+  return [end_events[key] for key in sorted(end_events)]
+
+def _relevant_nakshatra_intervals(jd, place, search_days = 2):
+  day_start, _, day_end = _day_window(jd, place)
+  end_events = _nakshatra_end_events(jd, place, search_days)
+  current_index = None
+  for index, event in enumerate(end_events):
+    if event[1] > day_start:
+      current_index = index
+      break
+
+  if current_index is None or current_index < 1:
+    raise ValueError('Insufficient nakshatra boundaries for requested day window')
+
+  intervals = []
+  previous_index = current_index - 1
+  if previous_index >= 1:
+    intervals.append({
+      'nakshatra_index': end_events[previous_index][0],
+      'start_jd': end_events[previous_index - 1][1],
+      'end_jd': end_events[previous_index][1],
+    })
+
+  index = current_index
+  while index < len(end_events):
+    start_jd = end_events[index - 1][1]
+    if start_jd >= day_end:
+      break
+    intervals.append({
+      'nakshatra_index': end_events[index][0],
+      'start_jd': start_jd,
+      'end_jd': end_events[index][1],
+    })
+    index += 1
+
+  return intervals
+
+def _nakshatra_interval_events(jd, place, event_type):
+  policy = NAKSHATRA_INTERVAL_POLICIES[event_type]
+  day_start, _, day_end = _day_window(jd, place)
+  intervals = []
+  for interval in _relevant_nakshatra_intervals(jd, place):
+    nk_index = interval['nakshatra_index']
+    nk_start = interval['start_jd']
+    nk_end = interval['end_jd']
+    nk_duration = nk_end - nk_start
+    start_jd = nk_start + policy['offsets'][nk_index] * nk_duration
+    end_jd = start_jd + policy['duration_fraction'] * nk_duration
+    if not (end_jd <= day_start or start_jd >= day_end):
+      intervals.append([start_jd, end_jd])
+  return intervals
+
+def choghadiya(jd, place):
+  weekday = vaara(jd)
+  srise, sset, next_srise = _day_window(jd, place)
+
+  day_interval = (sset - srise) / 8
+  night_interval = (next_srise - sset) / 8
+
+  day = []
+  for index in range(8):
+    start = srise + index * day_interval
+    end = start + day_interval
+    name = _DAY_CHOGHADIYA[weekday][index]
+    day.append({
+      'name': name,
+      'start': to_dms((start - jd) * 24),
+      'end': to_dms((end - jd) * 24),
+      'is_auspicious': name in _AUSPICIOUS_CHOGHADIYA,
+    })
+
+  night = []
+  for index in range(8):
+    start = sset + index * night_interval
+    end = start + night_interval
+    name = _NIGHT_CHOGHADIYA[weekday][index]
+    night.append({
+      'name': name,
+      'start': to_dms((start - jd) * 24),
+      'end': to_dms((end - jd) * 24),
+      'is_auspicious': name in _AUSPICIOUS_CHOGHADIYA,
+    })
+
+  return {'day': day, 'night': night}
+
 # The day duration is divided into 8 parts
 # Similarly night duration
 def gauri_chogadiya(jd, place):
   lat, lon, tz = place
   tz = place.timezone
-  srise = swe.rise_trans(jd - tz/24, swe.SUN, geopos = (lon, lat, 0), rsmi = _rise_flags + swe.CALC_RISE)[1][0]
-  sset = swe.rise_trans(jd - tz/24, swe.SUN, geopos = (lon, lat, 0), rsmi = _rise_flags + swe.CALC_SET)[1][0]
+  srise = swe.rise_trans(jd - tz/24, swe.SUN, geopos = (lon, lat, 0), rsmi = _sun_rise_flags + swe.CALC_RISE)[1][0]
+  sset = swe.rise_trans(jd - tz/24, swe.SUN, geopos = (lon, lat, 0), rsmi = _sun_rise_flags + swe.CALC_SET)[1][0]
   day_dur = (sset - srise)
 
   end_times = []
@@ -615,7 +1774,7 @@ def gauri_chogadiya(jd, place):
     end_times.append(to_dms((srise + (i * day_dur) / 8 - jd) * 24 + tz))
 
   # Night duration = time from today's sunset to tomorrow's sunrise
-  srise = swe.rise_trans((jd + 1) - tz/24, swe.SUN, geopos = (lon, lat, 0), rsmi = _rise_flags + swe.CALC_RISE)[1][0]
+  srise = swe.rise_trans((jd + 1) - tz/24, swe.SUN, geopos = (lon, lat, 0), rsmi = _sun_rise_flags + swe.CALC_RISE)[1][0]
   night_dur = (srise - sset)
   for i in range(1, 9):
     end_times.append(to_dms((sset + (i * night_dur) / 8 - jd) * 24 + tz))
@@ -623,25 +1782,9 @@ def gauri_chogadiya(jd, place):
   return end_times
 
 def trikalam(jd, place, option='rahu'):
-  lat, lon, tz = place
-  tz = place.timezone
-  srise = swe.rise_trans(jd - tz/24, swe.SUN, geopos = (lon, lat, 0), rsmi = _rise_flags + swe.CALC_RISE)[1][0]
-  sset = swe.rise_trans(jd - tz/24, swe.SUN, geopos = (lon, lat, 0), rsmi = _rise_flags + swe.CALC_SET)[1][0]
-  day_dur = (sset - srise)
   weekday = vaara(jd)
-
-  # value in each array is for given weekday (0 = sunday, etc.)
-  offsets = { 'rahu': [0.875, 0.125, 0.75, 0.5, 0.625, 0.375, 0.25],
-              'gulika': [0.75, 0.625, 0.5, 0.375, 0.25, 0.125, 0.0],
-              'yamaganda': [0.5, 0.375, 0.25, 0.125, 0.0, 0.75, 0.625] }
-
-  start_time = srise + day_dur * offsets[option][weekday]
-  end_time = start_time + 0.125 * day_dur
-
-  # to local timezone
-  start_time = (start_time - jd) * 24 + tz
-  end_time = (end_time - jd) * 24 + tz
-  return [to_dms(start_time), to_dms(end_time)] # decimal hours to H:M:S
+  start_time, end_time = _daytime_octant_interval(jd, place, _TRIKALAM_SEGMENTS[option][weekday])
+  return _interval_to_local_time(jd, start_time, end_time)
 
 rahu_kalam = lambda jd, place: trikalam(jd, place, 'rahu')
 yamaganda_kalam = lambda jd, place: trikalam(jd, place, 'yamaganda')
@@ -652,12 +1795,12 @@ def durmuhurtam(jd, place):
   tz = place.timezone
 
   # Night = today's sunset to tomorrow's sunrise
-  sset = swe.rise_trans(jd - tz/24, swe.SUN, geopos = (lon, lat, 0), rsmi = _rise_flags + swe.CALC_SET)[1][0]
-  srise = swe.rise_trans((jd + 1) - tz/24, swe.SUN, geopos = (lon, lat, 0), rsmi = _rise_flags + swe.CALC_RISE)[1][0]
+  sset = swe.rise_trans(jd - tz/24, swe.SUN, geopos = (lon, lat, 0), rsmi = _sun_rise_flags + swe.CALC_SET)[1][0]
+  srise = swe.rise_trans((jd + 1) - tz/24, swe.SUN, geopos = (lon, lat, 0), rsmi = _sun_rise_flags + swe.CALC_RISE)[1][0]
   night_dur = (srise - sset)
 
   # Day = today's sunrise to today's sunset
-  srise = swe.rise_trans(jd - tz/24, swe.SUN, geopos = (lon, lat, 0), rsmi = _rise_flags + swe.CALC_RISE)[1][0]
+  srise = swe.rise_trans(jd - tz/24, swe.SUN, geopos = (lon, lat, 0), rsmi = _sun_rise_flags + swe.CALC_RISE)[1][0]
   day_dur = (sset - srise)
 
   weekday = vaara(jd)
@@ -694,17 +1837,14 @@ def durmuhurtam(jd, place):
 def abhijit_muhurta(jd, place):
   """Abhijit muhurta is the 8th muhurta (middle one) of the 15 muhurtas
   during the day_duration (~12 hours)"""
-  lat, lon, tz = place
-  tz = place.timezone
-  srise = swe.rise_trans(jd - tz/24, swe.SUN, geopos = (lon, lat, 0), rsmi = _rise_flags + swe.CALC_RISE)[1][0]
-  sset = swe.rise_trans(jd - tz/24, swe.SUN, geopos = (lon, lat, 0), rsmi = _rise_flags + swe.CALC_SET)[1][0]
-  day_dur = (sset - srise)
+  start_time, end_time = _day_muhurta_interval(jd, place, 8)
+  return [(start_time - jd) * 24, (end_time - jd) * 24]
 
-  start_time = srise + 7 / 15 * day_dur
-  end_time = srise + 8 / 15 * day_dur
+def amrit_kalam(jd, place):
+  return _nakshatra_interval_events(jd, place, 'amrit_kalam')
 
-  # to local time
-  return [(start_time - jd) * 24 + tz, (end_time - jd) * 24 + tz]
+def varjyam(jd, place):
+  return _nakshatra_interval_events(jd, place, 'varjyam')
 
 # 'jd' can be any time: ex, 2015-09-19 14:20 UTC
 # today = swe.julday(2015, 9, 19, 14 + 20./60)

@@ -30,6 +30,16 @@ Included in the CLI version (not yet in GUI):
 * Rahu Kala, Yamaganda Kala, Gulika Kala
 * Abhijit muhurta and Durmuhurtams
 
+FastAPI service endpoints:
+* `/panchanga` for daily Panchanga values using date, location, and fixed offset
+* `/v2/panchanga` for provider-style normalized intervals with ISO timestamps
+* `/next-maasikam` for monthly sraddha observances using exact death tithi and Aparahna overlap
+* `/next-samvatsareekam` for annual sraddha observances using exact death tithi, masa, and Aparahna overlap
+* `/next-janmadinam` for lunar birthday observances by tithi, nakshatra, or both at sunrise
+
+See `apiDocs.md` for request examples and `docs/observance_api_contract.md`
+for the observance calculation contract.
+
 
 By default, the month type is Amavasyanta (new moon to new moon) which
 is most prominent type of calendar used in South India.

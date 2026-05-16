@@ -1,5 +1,10 @@
 FROM python:3.11-slim
 
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    SE_EPHE_PATH=/usr/share/libswe/ephe
+
 # System deps for building pyswisseph
 RUN apt-get update && \
     apt-get install -y --no-install-recommends build-essential && \
@@ -7,13 +12,16 @@ RUN apt-get update && \
 
 WORKDIR /app
 
-# Copy entire repo (including panchanga.py and api/)
-COPY . /app
-
-# Install API dependencies
+# Install API dependencies first for better layer caching
+COPY api/requirements.txt /app/api/requirements.txt
 RUN pip install --no-cache-dir -r api/requirements.txt
+
+# Copy runtime application files
+COPY api /app/api
+COPY panchanga.py /app/panchanga.py
+COPY sanskrit_names.json /app/sanskrit_names.json
 
 EXPOSE 8000
 
 # Start FastAPI with uvicorn
-CMD ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["python", "-m", "uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000"]
